@@ -110,7 +110,7 @@ from action_interface.action import FineAlignment
 
 class SearchState(Enum):
     """
-    WAITING_TOUCH -> SEARCHING -> HOLE_TESTING -> (SEARCHING | INSERTING)
+    WAITING_TOUCH -> PANEL_TOUCHING -> SEARCHING -> HOLE_TESTING -> (SEARCHING | INSERTING)
 
     Every tick's control point is a pure-translation delta in the flange's
     own local axes, composed onto the flange's LIVE pose (position AND
@@ -812,10 +812,6 @@ class SpiralSearchControllerNode(Node):
                 ))
 
         elif self.state == SearchState.PANEL_TOUCHING:
-            self.get_logger().info(
-                    f"FUCK 1111111111111111111111"
-            )
-
             self.state = SearchState.SEARCHING
             self.spiral_idx = 0
             self._search_z_history.clear()
@@ -829,7 +825,7 @@ class SpiralSearchControllerNode(Node):
             ))
 
         elif self.state == SearchState.SEARCHING:
-            if (self.align_force - fz) > self.hole_force_delta_N or (abs(fx) + abs(fy) > (self.touch_force * 1.5)): #and self._check_steady_state(self._search_z_history, current_z_g):
+            if (self.align_force - fz) > self.hole_force_delta_N or (fx**2 + fy**2 > self.touch_force**2): #and self._check_steady_state(self._search_z_history, current_z_g):
                 self.state = SearchState.HOLE_TESTING
                 self._hole_test_z_history.clear()
                 self.get_logger().info(

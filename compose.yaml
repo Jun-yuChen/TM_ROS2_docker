@@ -1,14 +1,9 @@
 services:
 
   ros2: 
-    build:
-      context: .
-      dockerfile: Dockerfile
-      args:
-          UID: ${UID:-1000}
-          GID: ${GID:-1000}
+    image: nchu-ros2:humble-v1 
 
-    container_name: ros2_humble_dev
+    container_name: ros2_dev_TM
 
     stdin_open: true
     tty: true
