@@ -1,0 +1,129 @@
+# UMI trajectory replay configuration (behaviour only; robot transforms live in calibration_file).
+# Naming: T_A_B = pose of frame B expressed in frame A  (p_A = T_A_B * p_B), metres.
+#
+# Where the numbers come from:
+#   calibration_file    REAL_ROBOT_Config.yaml (yours, edit there):
+#                         T_F_C          wrist camera pose in the flange                 (required)
+#                         T_GRIPPER_F    flange in the Robotiq tip frame (tip +0.174 m z)  (required)
+#                         T_flange_tcp   TCP active in TMflow (optional; absent = identity: TCP at the flange, confirmed 2026-12-24)
+#   umi_alignment_file  UMI dataset alignment.json: tag family/id/size_m/yaw_deg
+#   camera intrinsics   from the camera_info topic at runtime
+#
+# Chain (TCP = what TM reports in tool_pose and accepts in set_positions / PVTPoint):
+#   T_BASE_TAG    = T_BASE_TCP(now) * inv(T_flange_tcp) * T_F_C * T_CAM_TAG(now)
+#   frame: ee     T_BASE_TCP(t) = T_BASE_TAG * T_TAG_UMIEE(t) * inv(R_robottip_umiee)
+#                                 * T_GRIPPER_F * T_flange_tcp
+#   frame: camera T_BASE_TCP(t) = T_BASE_TAG * T_TAG_COLOR(t) * inv(T_F_C) * T_flange_tcp
+#                 (puts the WRIST camera where the UMI D405 was; different cameras)
+#
+# Relative paths are resolved against this package's share/ directory.
+
+# Source-tree path inside the TM container, so edits take effect without rebuilding.
+calibration_file: /ros2_ws/src/py_gripper/calibration/REAL_ROBOT_Config.yaml
+# PVT check plot + CSV written here at the checkpoint before streaming (source folder, not install/)
+output_dir: /ros2_ws/src/umi_replay/output
+umi_alignment_file: data/alignment.json
+
+trajectory:
+  # trajectory_tag_ee.csv    = fused T_TAG_EE(t)    (EE = UMI "yam_ee" gripper tip)
+  # trajectory_tag_color.csv = fused T_TAG_COLOR(t) (use with frame: camera)
+  csv: data/trajectory_tag_ee.csv
+  frame: ee
+  # Centred moving average in CSV samples (data is 60 Hz). 1 disables smoothing.
+  # Smoothing does not change the timestamps, only removes fused-trajectory spikes.
+  smoothing_window: 9
+
+transforms:
+  # R_robottip_umiee: UMI yam_ee axes expressed in the Robotiq tip frame (3x3, or 4x4 with
+  # zero translation). The UMI tip pose from the CSV is turned into the robot tip pose with
+  # T_TAG_TIP = T_TAG_UMIEE * inv(R_robottip_umiee).
+  # CONFIRMED by the user 2026-12-24: the Robotiq tip frame has the same orientation as the
+  # UMI gripper frame (yam_ee) -> identity.
+  R_robottip_umiee:
+    - [1.0, 0.0, 0.0]
+    - [0.0, 1.0, 0.0]
+    - [0.0, 0.0, 1.0]
+
+camera:
+  # TODO(confirm): topics of the WRIST L515 whose colour optical frame T_F_C was calibrated for.
+  image_topic: /camera/camera/color/image_raw
+  info_topic: /camera/camera/color/camera_info
+  use_distortion: true   # image_raw is unrectified -> use camera_info D
+  samples: 15
+  min_samples: 8
+  timeout_s: 10.0
+  max_spread_mm: 5.0
+  max_spread_deg: 2.0
+  min_ambiguity_ratio: 2.0
+
+point_to_point:
+  # Same call as py_gripper/arm_cmd_simple.py (set_positions LINE_T, m/rad).
+  # time_scale does NOT apply here.
+  velocity: 0.1
+  acc_time: 0.5
+  blend_percentage: 100
+  fine_goal: false
+  arrive_tol_m: 0.01     # arm_cmd_simple.is_arrived checks xyz only
+  timeout_s: 30.0
+  settle_s: 1.0
+  max_start_distance_m: 0.6
+
+stream:
+  # CSV samples are kept as exact knots at (t_i - t_0) * time_scale. Each CSV segment i is
+  # split into k_i equal sub-steps (position linear, rotation slerp) so that every streamed
+  # step fits limit_margin x the per-call step limits below.
+  #   sub-point duration = (t_i - t_{i-1}) * time_scale / k_i
+  #   sub-point velocity = segment velocity (knot_i - knot_{i-1}) / ((t_i - t_{i-1}) * time_scale)
+  #   point_time_s       = sub-point duration * pvt_point_time_ratio
+  command_service: pvt_command
+  client_id: UMIReplay
+  pvt_point_time_ratio: 0.9   # same as trajectory_generator_node ("Don't touch this")
+  # 'auto' = smallest uniform slow-down satisfying BOTH: every segment velocity under
+  # limit_margin x the speed limits, and every sub-point lasting >= min_subpoint_dt_s.
+  # A fixed number below that is refused.
+  time_scale: auto
+  max_time_scale: 30.0
+  limit_margin: 0.8
+  min_subpoint_dt_s: 0.01      # stream_control was designed around 100 Hz (10 ms) points
+  # MUST equal the stream_control_node parameters in launch/umi_replay_launch.py.
+  translation_speed_limit_mps: 0.15
+  rotation_speed_limit_dps: 10.0
+  # Per-CALL limits in stream_control (|pose_k - pose_{k-1}| per axis), independent of time.
+  translation_step_limit_m: 0.0007
+  rotation_step_limit_deg: 0.1
+  stall_timeout_s: 0.5         # stream_control watchdog; every segment must be shorter
+  lead_in_s: 0.3               # duration of point 0 (= start pose, zero velocity); < stall_timeout_s
+  # (The pre-stream Enter is always asked, together with the PVT min/max/step check.)
+
+gripper:
+  # Replays UMI gripper.csv opening_percent (0 % closed .. 100 % fully open, UMI calibration)
+  # on the same scaled clock as the PVT points. false = the gripper is never commanded.
+  enabled: true
+  csv: data/gripper.csv          # same timestamps as trajectory.csv
+  # tm_io:       TM /set_io module 1 digital pin 0 (as arm_cmd_simple.set_gripper):
+  #              0.0 open, 1.0 close. Binary: close when opening < io_close_below_percent,
+  #              open again when > io_open_above_percent (hysteresis).
+  # robotiq_cmd: robotiq_85_msgs/GripperCmd on `topic`, position = gap m (0 closed, 0.085 open)
+  #              = clip(offset_m + scale * pct/100 * 0.085). Needs the robotiq_85 driver +
+  #              msgs, which are NOT built in this workspace today.
+  backend: robotiq_cmd            # default (user 2026-12-24); needs robotiq_85 driver + msgs
+  io_close_below_percent: 30.0
+  io_open_above_percent: 40.0
+  topic: /gripper/cmd             # robotiq_85_driver (src/robotiq_driver) subscribes here
+  stat_topic: /gripper/stat       # driver's GripperStat; must say is_ready, fault_status 0
+  ready_timeout_s: 10.0           # wait for the driver/gripper before any arm motion
+  scale: 1.0                     # robotiq_cmd: 100 % UMI -> 0.085 m
+  offset_m: 0.0
+  invert: false                  # true: use 100 - opening_percent
+  speed: 0.1                     # robotiq_cmd GripperCmd.speed m/s; driver clamps 0.013..0.1
+  force: 1.0                     # robotiq_cmd GripperCmd.force; driver clamps 5..220 -> 1.0 = weakest grip
+  deadband_percent: 2.0          # robotiq_cmd: send only when the opening changed more than this
+  min_command_interval_s: 0.2    # never two gripper commands closer than this
+  initial_settle_s: 1.5          # wait after setting the first opening (after the P2P move)
+
+safety:
+  # TODO(confirm): robot base-frame workspace box (m). Any CSV pose outside -> abort.
+  bounds:
+    x: [-0.9, 0.9]
+    y: [-0.9, 0.9]
+    z: [0.05, 0.9]

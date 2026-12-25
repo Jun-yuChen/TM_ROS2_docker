@@ -1,7 +1,7 @@
 services:
 
   ros2: 
-    image: nchu-ros2:humble-v1 
+    image: nchu-ros2:humble-v1-L515
 
     container_name: ros2_dev_TM
 

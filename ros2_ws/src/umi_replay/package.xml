@@ -1,0 +1,28 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>umi_replay</name>
+  <version>0.0.1</version>
+  <description>Replay a UMI AprilTag-frame trajectory on the TM arm: tag localisation,
+    point-to-point move to the start pose, then PVT streaming through stream_control.</description>
+  <maintainer email="ros@todo.todo">ros</maintainer>
+  <license>TODO: License declaration</license>
+
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>geometry_msgs</exec_depend>
+  <exec_depend>tm_msgs</exec_depend>
+  <exec_depend>custom_interface</exec_depend>
+  <exec_depend>stream_control</exec_depend>
+  <exec_depend>py_gripper</exec_depend>
+  <exec_depend>robotiq_85_msgs</exec_depend>  <!-- gripper.backend robotiq_cmd (default) -->
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>python3-numpy</exec_depend>
+  <exec_depend>python3-yaml</exec_depend>
+  <exec_depend>python3-opencv</exec_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

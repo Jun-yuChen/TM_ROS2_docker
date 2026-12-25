@@ -46,13 +46,15 @@ RUN echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/r
     $(. /etc/os-release && echo $UBUNTU_CODENAME) main" \
     > /etc/apt/sources.list.d/ros2.list
 
-# ROS 2 Humble + RViz + RealSense
+# ROS 2 Humble + RViz (librealsense is built below, the RealSense wrapper lives in ros2_ws/src)
 RUN apt-get update && apt-get install -y \
     ros-humble-desktop \
     ros-humble-ros-gz \
     ros-humble-control-msgs \
-    ros-humble-realsense2-camera \
-    ros-humble-realsense2-description \
+    ros-humble-cv-bridge \
+    ros-humble-image-transport \
+    ros-humble-diagnostic-updater \
+    ros-humble-xacro \
     python3-colcon-common-extensions \
     python3-rosdep \
     && rm -rf /var/lib/apt/lists/*
@@ -60,6 +62,28 @@ RUN apt-get update && apt-get install -y \
 # Initialize rosdep
 RUN rosdep init || true
 RUN rosdep update
+
+# RealSense L515: librealsense v2.51.1 (newer releases dropped the L515).
+# Do not apt-install ros-humble-librealsense2 or ros-humble-realsense2-*: they
+# would shadow this build.
+# FORCE_RSUSB_BACKEND talks to the camera over libusb, so the host kernel does
+# not need the RealSense patches.
+# realsense-viewer needs both BUILD_EXAMPLES and BUILD_GRAPHICAL_EXAMPLES.
+# The sed drops a commented-out block whose curly quotes GCC 11 rejects.
+RUN git clone --depth 1 --branch v2.51.1 \
+        https://github.com/realsenseai/librealsense.git /tmp/librealsense && \
+    sed -i '/^#if 0/,/^#endif/d' /tmp/librealsense/src/libusb/libusb.h && \
+    cmake -S /tmp/librealsense -B /tmp/librealsense/build \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DFORCE_RSUSB_BACKEND=ON \
+        -DBUILD_EXAMPLES=ON \
+        -DBUILD_GRAPHICAL_EXAMPLES=ON \
+        -DBUILD_WITH_TM2=OFF \
+        -DIMPORT_DEPTH_CAM_FW=OFF && \
+    cmake --build /tmp/librealsense/build -j"$(nproc)" && \
+    cmake --install /tmp/librealsense/build && \
+    ldconfig && \
+    rm -rf /tmp/librealsense
 
 # PyTorch with CUDA 12.8
 RUN pip3 install --no-cache-dir \

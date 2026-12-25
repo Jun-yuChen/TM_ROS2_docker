@@ -15,7 +15,7 @@ import time
 # move 0.2 -0.3 0.19
 # place
 
-GRIPPER_ORIENTATION = [1.57, 0.0, 1.57]
+GRIPPER_ORIENTATION = [-1.57, 0.0, -1.57]
 
 class ArmCmdSimple(Node):
     def __init__(self, node_name='arm_cmd_simple'):
@@ -32,8 +32,8 @@ class ArmCmdSimple(Node):
 
         self.set_positions_req = SetPositions.Request()
         self.set_event_req = SetEvent.Request()
-        self.target_positions = [0.2, -0.4, 0.35, 1.57, 0.0, 1.57]
-        self.current_positions = [0.2, -0.4, 0.35, 1.57, 0.0, 1.57]
+        self.target_positions = [0.2, -0.4, 0.35, -1.57, 0.0, -1.57]
+        self.current_positions = [0.2, -0.4, 0.35, -1.57, 0.0, -1.57]
         
     def pos_callback(self,msg):
         self.current_positions = msg.tool_pose
@@ -44,7 +44,7 @@ class ArmCmdSimple(Node):
             return False
         return True
 
-    def set_position(self,positions=[0.2, -0.4, 0.35, 1.57, 0.0, 1.57], velocity=0.1, acc_time=0.5, blend_percentage=100, fine_goal=False):
+    def set_position(self,positions=[0.2, -0.4, 0.35, -1.57, 0.0, -1.57], velocity=0.1, acc_time=0.5, blend_percentage=100, fine_goal=False):
         
         self.target_positions = positions
         print(self.target_positions)
