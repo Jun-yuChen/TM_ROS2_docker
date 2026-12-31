@@ -11,6 +11,7 @@
    the CSV timestamps x time_scale; no resampling. time_scale applies ONLY here.
 
 Inputs (all paths in config/replay.yaml):
+  trajectory_dir     UMI dataset folder holding the alignment, trajectory and gripper files
   calibration_file   robot calibration REAL_ROBOT_Config.yaml (T_F_C, T_GRIPPER_F, optional T_flange_tcp)
   umi_alignment_file UMI dataset alignment.json (tag family/id/size/yaw)
   trajectory.csv     UMI trajectory_tag_ee.csv (or trajectory_tag_color.csv)
@@ -52,6 +53,30 @@ def _resolve(path):
     return path if os.path.isabs(path) else os.path.join(_SHARE, path)
 
 
+def compute_T_base_tag(tool_pose_rad, T_flange_tcp, T_flange_cam, T_cam_tag):
+    """T_BASE_TAG = T_BASE_TCP(tool_pose) * inv(T_FLANGE_TCP) * T_FLANGE_CAM * T_CAM_TAG.
+    Shared by replay_node (measure_T_base_tag) and tag_pose."""
+    return se3.tm_pose_to_T(np.asarray(tool_pose_rad, float)) @ se3.inv(T_flange_tcp) \
+        @ T_flange_cam @ T_cam_tag
+
+
+def load_T_flange_tcp(cal):
+    """Optional T_flange_tcp from the calibration file; absent = identity (TCP at the flange)."""
+    if 'T_flange_tcp' in cal:
+        return se3.as_T(cal['T_flange_tcp'], 'calibration T_flange_tcp')
+    return np.eye(4)
+
+
+def _resolve_data(cfg, name):
+    """Path of a dataset file: `name` inside cfg['trajectory_dir'] (absolute names are kept)."""
+    d = _resolve(cfg.get('trajectory_dir'))
+    if d is None:
+        raise RuntimeError('trajectory_dir is not set in replay.yaml')
+    if not os.path.isdir(d):
+        raise RuntimeError(f'trajectory_dir does not exist: {d}')
+    return os.path.join(d, os.path.expanduser(str(name)))
+
+
 def _fmt_T(T):
     return np.array2string(np.asarray(T), precision=5, suppress_small=True, separator=', ')
 
@@ -84,6 +109,7 @@ class UmiReplay(ArmCmdSimple):
         with open(cfg_path) as f:
             self.cfg = yaml.safe_load(f)
         self.get_logger().info(f'config: {cfg_path}')
+        self.get_logger().info(f"trajectory_dir: {self.cfg.get('trajectory_dir')}")
 
         c = self.cfg
         self._load_umi_alignment()
@@ -114,7 +140,7 @@ class UmiReplay(ArmCmdSimple):
             self.get_logger().warn('gripper.enabled is false: gripper is not commanded')
             return
         g.setdefault('backend', 'robotiq_cmd')
-        self.gripper_track = gr.load_gripper_csv(_resolve(g['csv']))
+        self.gripper_track = gr.load_gripper_csv(_resolve_data(self.cfg, g['csv']))
         if g['backend'] == 'robotiq_cmd':
             # Only imported when used: robotiq_85_msgs is not built in this workspace today.
             try:
@@ -201,7 +227,7 @@ class UmiReplay(ArmCmdSimple):
     # ---------------- input files ----------------
     def _load_umi_alignment(self):
         """UMI side: the tag used during recording (family, id, size_m, yaw_deg)."""
-        self.umi_alignment_path = _resolve(self.cfg['umi_alignment_file'])
+        self.umi_alignment_path = _resolve_data(self.cfg, self.cfg['umi_alignment_file'])
         with open(self.umi_alignment_path) as f:
             a = json.load(f)
         self.tag = dict(a['tag'])
@@ -283,8 +309,7 @@ class UmiReplay(ArmCmdSimple):
             raise RuntimeError('tag detections are inconsistent (see spread above)')
         if np.median(ratios) < cc['min_ambiguity_ratio']:
             raise RuntimeError('tag pose flip ambiguity not resolved; view the tag more obliquely/closer')
-        T_base_tcp = se3.tm_pose_to_T(tool1)
-        T_base_tag = T_base_tcp @ se3.inv(self.T_flange_tcp) @ self.T_flange_cam @ T_cam_tag
+        T_base_tag = compute_T_base_tag(tool1, self.T_flange_tcp, self.T_flange_cam, T_cam_tag)
         log.info(f'tool_pose (m, rad) = {np.round(tool1, 4).tolist()}')
         log.info(f'T_CAM_TAG =\n{_fmt_T(T_cam_tag)}')
         log.info(f'T_BASE_TAG =\n{_fmt_T(T_base_tag)}')
@@ -294,8 +319,11 @@ class UmiReplay(ArmCmdSimple):
     def plan(self, T_base_tag, tool_now):
         """Map the CSV into robot base-frame poses and decide the PVT timing.
 
-        tool_now: current tool_pose (m, rad), only used to put the angles on
-        the same 360 deg branch as the arm.
+        tool_now: current tool_pose (m, rad); no longer used for the angle branch.
+        Angles: the first pose is wrapped into (-180, 180] deg and the rest follow it
+        continuously (one constant 360 deg offset per axis, no per-sample wrapping, so
+        there are no 360 deg jumps between PVT points). If any streamed point leaves
+        +-180 deg the plan is refused before any motion.
         Returns dict:
           umi_traj_deg         (N,6) [x,y,z m, rx,ry,rz deg], one row per CSV sample (knots)
           traj_start_pose_rad  (6,)  umi_traj_deg[0] in [m, rad]: P2P target, passed
@@ -309,7 +337,7 @@ class UmiReplay(ArmCmdSimple):
         c = self.cfg
         s = c['stream']
         log = self.get_logger()
-        traj = tr.load_csv(_resolve(c['trajectory']['csv']))
+        traj = tr.load_csv(_resolve_data(c, c['trajectory']['csv']))
         traj = tr.drop_non_increasing(traj)
         traj = tr.smooth(traj, c['trajectory'].get('smoothing_window', 1))
         frame = c['trajectory'].get('frame', 'ee')
@@ -321,7 +349,7 @@ class UmiReplay(ArmCmdSimple):
         else:
             raise RuntimeError(f'trajectory.frame must be ee or camera, got {frame}')
         T_base = tr.to_base(traj, T_base_tag, T_right)
-        umi_traj_deg = tr.tm_poses_deg(T_base, ref_rad=tool_now[3:6])
+        umi_traj_deg = tr.tm_poses_deg(T_base, ref_rad=np.zeros(3))   # first pose in +-180 deg
 
         bad = tr.bounds_violations(umi_traj_deg, c['safety']['bounds'])
         if bad:
@@ -333,10 +361,14 @@ class UmiReplay(ArmCmdSimple):
         # stream_control's step limits are per PVTCommand call, so each CSV
         # segment is split into k_i sub-steps (CSV samples stay exact knots).
         knot_t, knot_r = tr.max_point_steps(umi_traj_deg)
-        pvt_pose, seg_idx, k = tr.subdivide(T_base, umi_traj_deg, lim, margin, ref_rad=tool_now[3:6])
+        pvt_pose, seg_idx, k = tr.subdivide(T_base, umi_traj_deg, lim, margin, ref_rad=np.zeros(3))
         bad = tr.bounds_violations(pvt_pose, c['safety']['bounds'])
         if bad:
             raise RuntimeError('sub-points leave the safety box: ' + '; '.join(bad))
+        out = tr.angle_range_violations(pvt_pose)
+        if out:
+            raise RuntimeError('PVT angles leave +-180 deg (stream kept continuous, start wrapped '
+                               'into +-180): ' + '; '.join(out) + '. Nothing has moved.')
 
         need, s_speed, s_subdt, v_max, w_max = tr.required_time_scale(
             umi_traj_deg, traj.t_s, k, lim, margin, float(s['min_subpoint_dt_s']))

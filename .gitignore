@@ -9,6 +9,10 @@ ros2_ws/install/
 ros2_ws/log/
 ros2_ws/pvt_out/
 
+# Ignore Python bytecode
+__pycache__/
+*.pyc
+
 
 # Ignore the contents of these repositories
 ros2_ws/src/realsense-ros/*
@@ -28,6 +32,10 @@ ros2_ws/src/tm2_ros2/**
 
 # Ignore these files
 *.csv
+# ...but keep the cleaned UMI replay trajectories
+!ros2_ws/src/umi_replay/data/*/*.csv
+# UMI replay check plots and CSVs, regenerated on every run
+ros2_ws/src/umi_replay/output/
 ros2_ws/0
 ros2_ws/*.yaml
 ros2_ws/*.pkl

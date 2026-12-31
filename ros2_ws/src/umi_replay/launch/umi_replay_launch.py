@@ -46,10 +46,10 @@ def generate_launch_description():
                 'output_prefix': 'umi_replay',
                 'cmd_history_window_s': 2.0,
                 # Safety limits (keep in sync with replay.yaml stream.*)
-                'translation_speed_limit_mps': 0.15,
-                'rotation_speed_limit_dps': 10.0,
-                'translation_step_limit_m': 0.0007,
-                'rotation_step_limit_deg': 0.1,
+                'translation_speed_limit_mps': 0.2,
+                'rotation_speed_limit_dps': 40.0,
+                'translation_step_limit_m': 0.002,   # Effectively 0.2 m/s (100 Hz control frequency so *100)
+                'rotation_step_limit_deg': 0.4,
                 'stall_timeout_s': 0.5,
             }],
         ),

@@ -16,18 +16,24 @@
 #   frame: camera T_BASE_TCP(t) = T_BASE_TAG * T_TAG_COLOR(t) * inv(T_F_C) * T_flange_tcp
 #                 (puts the WRIST camera where the UMI D405 was; different cameras)
 #
-# Relative paths are resolved against this package's share/ directory.
+# File names in umi_alignment_file, trajectory.csv and gripper.csv are looked up in trajectory_dir.
+# Other relative paths are resolved against this package's share/ directory.
 
-# Source-tree path inside the TM container, so edits take effect without rebuilding.
+# UMI dataset to replay. To switch trajectory, change only this line and restart the node
+# (source-tree path, no rebuild needed). Available: BallValve_1231_05, RedButton_1231_02, GreenButton_1231_01
+trajectory_dir: /ros2_ws/src/umi_replay/data/RedButton_1231_02
+# Robot calibration. Source-tree path inside the TM container, so edits take effect without rebuilding.
 calibration_file: /ros2_ws/src/py_gripper/calibration/REAL_ROBOT_Config.yaml
+
+
 # PVT check plot + CSV written here at the checkpoint before streaming (source folder, not install/)
 output_dir: /ros2_ws/src/umi_replay/output
-umi_alignment_file: data/alignment.json
+umi_alignment_file: alignment.json      # in trajectory_dir
 
 trajectory:
   # trajectory_tag_ee.csv    = fused T_TAG_EE(t)    (EE = UMI "yam_ee" gripper tip)
   # trajectory_tag_color.csv = fused T_TAG_COLOR(t) (use with frame: camera)
-  csv: data/trajectory_tag_ee.csv
+  csv: trajectory_tag_ee.csv     # in trajectory_dir
   frame: ee
   # Centred moving average in CSV samples (data is 60 Hz). 1 disables smoothing.
   # Smoothing does not change the timestamps, only removes fused-trajectory spikes.
@@ -37,11 +43,18 @@ transforms:
   # R_robottip_umiee: UMI yam_ee axes expressed in the Robotiq tip frame (3x3, or 4x4 with
   # zero translation). The UMI tip pose from the CSV is turned into the robot tip pose with
   # T_TAG_TIP = T_TAG_UMIEE * inv(R_robottip_umiee).
-  # CONFIRMED by the user 2026-12-24: the Robotiq tip frame has the same orientation as the
-  # UMI gripper frame (yam_ee) -> identity.
+  # Rz(180 deg), set 2026-12-26 at the user's request (was identity since 2026-12-24).
+  # Why: the UMI colour camera sits on +y of yam_ee (8.6, +68.7, -141.1 mm, T_COLOR_EE), the
+  # wrist L515 on -y of the robot tip (6.0, -108.2, -102.6 mm, T_GRIPPER_F * T_F_C); the user
+  # confirmed 2026-12-26 that the L515 axes are aligned with the flange (T_F_C is right).
+  # With identity the replay rolled the wrist ~180 deg about the approach axis (RedBottom
+  # start targets: 178.9 / 179.6 deg from the current pose); with Rz(180) it is 9 / 11 deg and
+  # the camera stays on the same side as during the recording. z (approach) and the tip point
+  # are unchanged. Assumes the 2F-85 fingers close along flange x like the UMI fingers along
+  # UMI x (if they close along y, use +-90 deg about z instead).
   R_robottip_umiee:
-    - [1.0, 0.0, 0.0]
-    - [0.0, 1.0, 0.0]
+    - [-1.0, 0.0, 0.0]
+    - [0.0, -1.0, 0.0]
     - [0.0, 0.0, 1.0]
 
 camera:
@@ -86,11 +99,11 @@ stream:
   limit_margin: 0.8
   min_subpoint_dt_s: 0.01      # stream_control was designed around 100 Hz (10 ms) points
   # MUST equal the stream_control_node parameters in launch/umi_replay_launch.py.
-  translation_speed_limit_mps: 0.15
-  rotation_speed_limit_dps: 10.0
+  translation_speed_limit_mps: 0.20
+  rotation_speed_limit_dps: 40.0
   # Per-CALL limits in stream_control (|pose_k - pose_{k-1}| per axis), independent of time.
-  translation_step_limit_m: 0.0007
-  rotation_step_limit_deg: 0.1
+  translation_step_limit_m: 0.002
+  rotation_step_limit_deg: 0.4
   stall_timeout_s: 0.5         # stream_control watchdog; every segment must be shorter
   lead_in_s: 0.3               # duration of point 0 (= start pose, zero velocity); < stall_timeout_s
   # (The pre-stream Enter is always asked, together with the PVT min/max/step check.)
@@ -99,7 +112,7 @@ gripper:
   # Replays UMI gripper.csv opening_percent (0 % closed .. 100 % fully open, UMI calibration)
   # on the same scaled clock as the PVT points. false = the gripper is never commanded.
   enabled: true
-  csv: data/gripper.csv          # same timestamps as trajectory.csv
+  csv: gripper.csv               # in trajectory_dir; same timestamps as trajectory.csv
   # tm_io:       TM /set_io module 1 digital pin 0 (as arm_cmd_simple.set_gripper):
   #              0.0 open, 1.0 close. Binary: close when opening < io_close_below_percent,
   #              open again when > io_open_above_percent (hysteresis).

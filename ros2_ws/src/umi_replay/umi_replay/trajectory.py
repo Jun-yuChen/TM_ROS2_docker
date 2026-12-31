@@ -73,7 +73,8 @@ def tm_poses_deg(T_stack, ref_rad=None) -> np.ndarray:
     """(N,4,4) -> (N,6) [x,y,z (m), rx,ry,rz (deg)], angles unwrapped in time.
 
     If ref_rad is given, the first angle triple is put on the 2*pi branch closest
-    to it (so a measured robot pose and the stream use the same branch).
+    to it; the replay passes zeros, i.e. the first pose is wrapped into +-180 deg
+    and the rest keeps one constant offset per axis (continuous, no 360 jumps).
     """
     out = np.array([se3.T_to_tm_pose(T) for T in T_stack])
     ang = np.unwrap(out[:, 3:], axis=0)
@@ -82,6 +83,19 @@ def tm_poses_deg(T_stack, ref_rad=None) -> np.ndarray:
         ang = ang + shift
     out[:, 3:] = np.degrees(ang)
     return out
+
+
+def angle_range_violations(pose_deg, limit_deg=180.0, max_report=3):
+    """Points whose rx/ry/rz leave [-limit, limit] deg: list of messages (empty = OK)."""
+    ang = np.asarray(pose_deg, float)[:, 3:6]
+    msgs = []
+    for j, n in enumerate(('rx', 'ry', 'rz')):
+        idx = np.nonzero(np.abs(ang[:, j]) > limit_deg + 1e-9)[0]
+        if len(idx):
+            i = int(idx[np.argmax(np.abs(ang[idx, j]))])
+            msgs.append(f'{n}: {len(idx)} points, worst point {i} = {ang[i, j]:.3f} deg '
+                        f'(first at point {int(idx[0])})')
+    return msgs[:max_report * 3]
 
 
 def drop_non_increasing(traj: TagTrajectory) -> TagTrajectory:

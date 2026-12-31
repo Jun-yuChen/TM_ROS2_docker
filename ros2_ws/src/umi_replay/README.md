@@ -26,7 +26,7 @@ Replays a UMI hand-held demonstration (expressed in an AprilTag frame) on the TM
 5. After **Enter** at that checkpoint, the trajectory is streamed to `stream_control_node` as `PVTCommand`s.
    CSV samples are exact knots at (t_i − t_0) × `time_scale`; each CSV segment is split into
    k_i equal sub-steps (position linear, rotation slerp) so every streamed step fits
-   0.8 × stream_control's per-call step limits (0.7 mm / 0.1°).
+   0.8 × stream_control's per-call step limits (2 mm / 0.4°).
    Sub-point duration = (t_i − t_{i−1}) × `time_scale` / k_i, velocity = the segment's
    constant velocity, `point_time_s` = duration × `pvt_point_time_ratio` (0.9, same as `trajectory_generator_node`). Each point is sent
    at the start of its own duration. `time_scale` (auto) is the larger of what the speed
@@ -44,6 +44,18 @@ ros2 run umi_replay umi_replay                       # terminal 2: interactive r
 ros2 run umi_replay umi_replay --ros-args -p config_file:=/abs/path/replay.yaml
 ```
 
+### Choosing the trajectory
+
+Each dataset has its own folder in `data/`. In `config/replay.yaml` set `trajectory_dir`, then restart the node:
+
+```yaml
+trajectory_dir: /ros2_ws/src/umi_replay/data/RedButton_1231_02   # or another folder in data/
+calibration_file: /ros2_ws/src/py_gripper/calibration/REAL_ROBOT_Config.yaml
+```
+
+`alignment.json`, `trajectory_tag_ee.csv` and `gripper.csv` are all taken from that folder. The data is
+read from the source tree and not installed; with `colcon build --symlink-install` no rebuild is needed.
+
 Ctrl-C during the replay sends a TM `STOP` event (`ArmCmdSimple.send_event`).
 
 ## Test node: flange and TCP pose in the AprilTag frame
@@ -52,7 +64,8 @@ Ctrl-C during the replay sends a TM `STOP` event (`ArmCmdSimple.send_event`).
 ros2 run umi_replay tag_pose        # only the L515 node must be running; Ctrl-C to stop
 ```
 
-`umi_replay/tag_pose_node.py` never commands the robot and does not need the TM driver. It uses the
+`umi_replay/tag_pose_node.py` never commands the robot. The TM driver is optional: when `/feedback_states` is
+published, the node also prints `T_BASE_TAG` (tag in the robot base frame). It uses the
 same `replay.yaml`, tag and calibration as the replay: `T_TAG_FLANGE = inv(T_F_C · T_CAM_TAG)`,
 `T_TAG_TCP = T_TAG_FLANGE · inv(T_GRIPPER_F)`. TCP = Robotiq fingertip, 174.0 mm (closed fingers),
 not the TMflow TCP (which is at the flange). It prints both poses (mean of the last `window` = 15
@@ -62,7 +75,7 @@ unaveraged per-frame poses as `PoseStamped` on `/umi_tag_pose/flange` and `/umi_
 
 ## Robotiq 2F-85 gripper
 
-The replay drives the gripper from UMI `data/gripper.csv` (`opening_percent`, 0 % closed ..
+The replay drives the gripper from UMI `gripper.csv` in `trajectory_dir` (`opening_percent`, 0 % closed ..
 100 % open) through the Robotiq ROS 2 driver in `src/robotiq_driver` (do not modify it).
 Default `gripper.backend: robotiq_cmd`; `tm_io` (TM `/set_io` module 1 pin 0, open/close only)
 and `gripper.enabled: false` remain available in `replay.yaml` as fallbacks (`tm_io`: close below
@@ -143,7 +156,7 @@ ros2 topic pub --once /gripper/cmd robotiq_85_msgs/msg/GripperCmd "{position: 0.
 |---|---|
 | `config/replay.yaml` | behaviour only: file paths, topics, limits, time scaling, safety box |
 | *calibration_file* (default `/ros2_ws/src/py_gripper/calibration/REAL_ROBOT_Config.yaml`) | robot transforms, read directly: `T_F_C` (wrist camera in flange), `T_GRIPPER_F` (flange in Robotiq tip frame), optional `T_flange_tcp`. |
-| `data/alignment.json` (`umi_alignment_file`) | UMI side: tag family/id/size/yaw |
+| `alignment.json` in `trajectory_dir` (`umi_alignment_file`) | UMI side: tag family/id/size/yaw |
 | `umi_replay/replay_node.py` | node: tag measurement, `plan()`, `move_to_start()`, `stream()` |
 | `umi_replay/tag_pose_node.py` | test node: flange / TCP pose in the tag frame, no robot motion |
 | `umi_replay/trajectory.py` | CSV loading, smoothing, base transform, segment subdivision, time scaling, PVT points (no ROS) |
@@ -201,19 +214,29 @@ frame: camera T_BASE_TCP(t) = T_BASE_TAG · T_TAG_COLOR(t) · inv(T_F_C) · T_fl
 ## Assumptions / items to confirm
 
 1. **Tag size.** UMI post-processing reported `tag_scale_ratio = 1.55` (it suggested the tag
-   may be ≈0.032 m, not 0.05 m). Tag parameters are read from `data/alignment.json`; if the size
+   may be ≈0.032 m, not 0.05 m). Tag parameters are read from the dataset's `alignment.json`; if the size
    is wrong the dataset must be re-post-processed.
 2. **TCP — confirmed 2026-12-24:** the TMflow TCP is at the flange, so `T_flange_tcp` = identity
    (no key in the calibration file) and the arm is commanded with flange poses. If TMflow is ever
    switched to the 174 mm gripper TCP, add `T_flange_tcp` = inv(`T_GRIPPER_F`) to the calibration file.
 3. **Camera topics** must be the wrist L515's colour stream (the frame `T_F_C` was calibrated for).
 4. **Tip length** 174.0 mm (closed fingers) from `T_GRIPPER_F`; 160.1 mm when fully open.
-5. **`R_robottip_umiee`** (replay.yaml) = identity — confirmed by the user 2026-12-24: the Robotiq
-   tip frame has the same orientation as UMI `yam_ee`.
+5. **`R_robottip_umiee`** (replay.yaml) = **Rz(180°)** since 2026-12-26 (identity before). The UMI
+   camera is on +y of yam_ee (+68.7 mm), the wrist L515 on −y of the robot tip (−108.2 mm), and the
+   user confirmed the L515 axes match the flange (so `T_F_C` is right). With identity the replay
+   rolled the wrist ~180° about the approach axis to reach the start pose (RedBottom_1225_01 178.9°,
+   RedBottom_1226_02 179.6°); with Rz(180°) it is 9.0° / 11.2°. Assumes the 2F-85 fingers close along
+   flange x like the UMI fingers along UMI x (else ±90° about z).
 6. TM Euler `R = Rz·Ry·Rx` for `tool_pose` and `PVTPoint`.
+   **Angle range (2026-12-26):** the first trajectory pose is wrapped into ±180° (start target and
+   PVT point 0); the rest keeps one constant 360° offset per axis, so consecutive PVT points never
+   jump by 360°. `plan()` refuses (before any motion) if any streamed rx/ry/rz leaves ±180°
+   (`trajectory.angle_range_violations`). Previously the angles were shifted onto the arm's current
+   360° branch, which could give e.g. rz = −267°.
 7. **Step limits:** at 60 Hz the smoothed data moves up to ~12 mm / 0.9° per sample, so CSV
-   segments are subdivided (chosen over raising stream_control's 0.7 mm / 0.1° limits).
+   segments are subdivided to fit the per-call limits, now 2 mm / 0.4° (0.7 mm / 0.1° before). The speed
+   limits are 0.20 m/s and 40°/s. `replay.yaml` and `umi_replay_launch.py` must hold the same values.
 8. `pvt_point_time_ratio` is 0.9, same as `trajectory_generator_node`.
 9. stream_control's own launch files misspell `rotation_speed_limit_dps` (as `..._dp`), so they run at 2°/s.
-10. Safety box is a placeholder. Gripper opening (`gripper.csv`) is not replayed.
+10. Safety box is a placeholder.
 11. The calibration file has only `T_F_C` and `T_GRIPPER_F` (`T_NET_GRASP` was removed 2026-12-24).
